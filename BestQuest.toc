@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: BestQuest
+## Notes: Quest reward helper for World of Warcraft: Forever
+## Author: DT2023
+## Version: 0.1.0
+## SavedVariables: BestQuestDB
+## IconTexture: Interface\Icons\INV_Misc_Bag_10
+
+BestQuest.lua
+Core\ClassStats.lua
+Core\VendorPick.lua
+UI\RewardPanel.lua
