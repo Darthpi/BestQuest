@@ -3,24 +3,259 @@ local _, ns = ...
 local skipVisit = false
 local actionGeneration = 0
 
--- Spoken waits 0.4s of stable quest text before it reads a page, and polls every 0.1s.
--- Advancing on the next frame closes the dialog before that watcher can start.
-local SETTLE_DELAY = 0.6
+-- Spoken has no WoW event for "started reading". CLIP_QUEUED fires once it has
+-- taken the page text and queued the line. Quest pages wait 0.4s of stable text
+-- first; gossip waits 0.1s. 0.6s is the fallback if that clip never queues.
+local SPOKEN_MAX_DELAY = 0.6
+local spokenWait
+local spokenHooked = false
 
 -- Lua locals are invisible until declared. ScheduleAuto's timer runs later, so
 -- BeginVisit must already be in scope here or the delayed action errors out.
 local BeginVisit
 
-local function ScheduleAuto(callback)
+local function SpokenAPI()
+    local spoken = _G.Spoken
+    if spoken and type(spoken.RegisterCallback) == "function" then
+        return spoken
+    end
+    return nil
+end
+
+local function SpokenIsPresent()
+    if not SpokenAPI() then
+        return false
+    end
+    if C_AddOns and C_AddOns.IsAddOnLoaded then
+        return C_AddOns.IsAddOnLoaded("Spoken") and true or false
+    end
+    if IsAddOnLoaded then
+        return IsAddOnLoaded("Spoken") and true or false
+    end
+    return true
+end
+
+local function CurrentQuestDialogID()
+    local questID = GetQuestID and GetQuestID()
+    if questID and questID ~= 0 then
+        return questID
+    end
+    return nil
+end
+
+local PAGE_SOUND_EVENT = {
+    detail = 1,
+    progress = 2,
+    complete = 3,
+}
+
+local function CaptureSpokenWait(page)
+    if page == "list" then
+        local guid
+        if UnitGUID then
+            guid = UnitGUID("npc") or UnitGUID("questnpc")
+        end
+        return { gossip = true, guid = guid }
+    end
+
+    return {
+        questID = CurrentQuestDialogID(),
+        soundEvent = PAGE_SOUND_EVENT[page],
+    }
+end
+
+local function ClipBelongsToWait(clip, wait)
+    if type(clip) ~= "table" or not wait then
+        return false
+    end
+
+    if wait.soundEvent then
+        if clip.event ~= wait.soundEvent then
+            return false
+        end
+        if wait.questID and clip.questID and clip.questID ~= wait.questID then
+            return false
+        end
+        return true
+    end
+
+    if not wait.gossip then
+        return false
+    end
+    -- QuestGreeting / Gossip
+    if clip.event ~= 4 and clip.event ~= 5 then
+        return false
+    end
+    if wait.guid and clip.unitGUID then
+        return clip.unitGUID == wait.guid
+    end
+    return true
+end
+
+local function SpokenAlreadyConsumed(wait)
+    local spoken = SpokenAPI()
+    if not spoken then
+        return false
+    end
+
+    if spoken.GetCurrent and ClipBelongsToWait(spoken:GetCurrent(), wait) then
+        return true
+    end
+    if spoken.GetNowPlaying and ClipBelongsToWait(spoken:GetNowPlaying(), wait) then
+        return true
+    end
+    if spoken.GetQueue then
+        for _, clip in ipairs(spoken:GetQueue() or {}) do
+            if ClipBelongsToWait(clip, wait) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function EnsureSpokenHook()
+    if spokenHooked then
+        return
+    end
+
+    local spoken = SpokenAPI()
+    if not spoken then
+        return
+    end
+
+    spokenHooked = true
+    spoken:RegisterCallback("CLIP_QUEUED", function(clip)
+        local wait = spokenWait
+        if wait and ClipBelongsToWait(clip, wait) then
+            ns:Debug("Spoken queued page", clip.questID or clip.event)
+            wait.run()
+        end
+    end)
+end
+
+local function SpokenQuestsAPI()
+    local voiceOver = _G.VoiceOver
+    if type(voiceOver) == "table" then
+        return voiceOver
+    end
+    return nil
+end
+
+local function PageQuestText(page)
+    if page == "detail" and GetQuestText then
+        return GetQuestText() or ""
+    end
+    if page == "progress" and GetProgressText then
+        return GetProgressText() or ""
+    end
+    if page == "complete" and GetRewardText then
+        return GetRewardText() or ""
+    end
+    return ""
+end
+
+-- Pack lookup, not autoplay. A line can exist even when Spoken will not queue it.
+local function SpokenHasPageData(page)
+    local voiceOver = SpokenQuestsAPI()
+    local modules = voiceOver and voiceOver.DataModules
+    if not modules then
+        return false
+    end
+
+    if page == "list" then
+        if type(modules.HasGossipFor) ~= "function" then
+            return false
+        end
+        local speaker = {
+            unitGUID = UnitGUID and (UnitGUID("npc") or UnitGUID("questnpc")),
+            name = UnitName and (UnitName("npc") or UnitName("questnpc")),
+        }
+        local ok, hasGossip = pcall(modules.HasGossipFor, modules, speaker)
+        return ok and hasGossip and true or false
+    end
+
+    local soundEvent = PAGE_SOUND_EVENT[page]
+    local questID = CurrentQuestDialogID()
+    if type(modules.PrepareSound) ~= "function" or not soundEvent or not questID then
+        return false
+    end
+
+    local ok, found = pcall(modules.PrepareSound, modules, {
+        event = soundEvent,
+        questID = questID,
+        text = PageQuestText(page),
+    })
+    return ok and found and true or false
+end
+
+local function ShouldHoldForMissingSpokenData(page)
+    local profile = ns.db and ns.db.profile
+    if not profile or not profile.requireSpokenData then
+        return false
+    end
+    if not SpokenIsPresent() then
+        return false
+    end
+    return not SpokenHasPageData(page)
+end
+
+local function ScheduleAuto(callback, page)
     actionGeneration = actionGeneration + 1
     local generation = actionGeneration
-    C_Timer.After(SETTLE_DELAY, function()
-        if generation ~= actionGeneration then
+    local finished = false
+    if ns.HideSpokenPauseLabel then
+        ns:HideSpokenPauseLabel()
+    end
+
+    local function Run()
+        if finished or generation ~= actionGeneration then
             return
+        end
+        finished = true
+        if spokenWait and spokenWait.generation == generation then
+            spokenWait = nil
         end
         -- Shift may still be held, or may have been pressed during the wait.
         BeginVisit()
         callback()
+    end
+
+    if not SpokenIsPresent() then
+        -- Other addons still see the opening event; act on the next frame.
+        C_Timer.After(0, Run)
+        return
+    end
+
+    EnsureSpokenHook()
+    local wait = CaptureSpokenWait(page)
+    wait.generation = generation
+    wait.run = Run
+    spokenWait = wait
+
+    if SpokenAlreadyConsumed(wait) then
+        ns:Debug("Spoken already queued this page")
+        Run()
+        return
+    end
+
+    C_Timer.After(SPOKEN_MAX_DELAY, function()
+        if finished or generation ~= actionGeneration then
+            return
+        end
+        ns:Debug("Spoken wait timed out")
+        if ShouldHoldForMissingSpokenData(page) then
+            finished = true
+            if spokenWait and spokenWait.generation == generation then
+                spokenWait = nil
+            end
+            ns:Debug("leave page for manual read; no Spoken data", page)
+            if ns.ShowSpokenPauseLabel then
+                ns:ShowSpokenPauseLabel()
+            end
+            return
+        end
+        Run()
     end)
 end
 
@@ -400,6 +635,7 @@ function ns:InitAutoQuest()
         return
     end
     self.autoQuestReady = true
+    EnsureSpokenHook()
 
     -- Register only. Never replace Blizzard handlers or swallow these events,
     -- so other addons still receive GOSSIP_SHOW / QUEST_DETAIL / QUEST_PROGRESS /
@@ -425,7 +661,7 @@ function ns:InitAutoQuest()
         if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
             BeginVisit()
             -- Keep the page open long enough for other addons to read it.
-            ScheduleAuto(HandleQuestList)
+            ScheduleAuto(HandleQuestList, "list")
             return
         end
 
@@ -433,19 +669,19 @@ function ns:InitAutoQuest()
             BeginVisit()
             ScheduleAuto(function()
                 HandleQuestDetail(arg1)
-            end)
+            end, "detail")
             return
         end
 
         if event == "QUEST_PROGRESS" then
             BeginVisit()
-            ScheduleAuto(HandleQuestProgress)
+            ScheduleAuto(HandleQuestProgress, "progress")
             return
         end
 
         if event == "QUEST_COMPLETE" then
             BeginVisit()
-            ScheduleAuto(HandleQuestComplete)
+            ScheduleAuto(HandleQuestComplete, "complete")
             return
         end
 

@@ -3,7 +3,7 @@ local ADDON_NAME, ns = ...
 BestQuest = ns
 
 ns.NAME = ADDON_NAME
-ns.VERSION = C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or "0.2.0"
+ns.VERSION = C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or "0.2.1"
 
 -- Forever reports WOW_PROJECT_CAMELOT (18). Older beta builds lied as MAINLINE (1).
 ns.isForever = WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
@@ -13,6 +13,7 @@ local defaults = {
         enabled = true,
         autoAccept = true,
         autoTurnIn = true,
+        requireSpokenData = true,
         debug = false,
     },
 }
@@ -22,6 +23,8 @@ local FEATURES = {
     autoaccept = { key = "autoAccept", label = "Auto Accept Quests" },
     turnin = { key = "autoTurnIn", label = "Auto Turn in Quests" },
     autoturnin = { key = "autoTurnIn", label = "Auto Turn in Quests" },
+    spokendata = { key = "requireSpokenData", label = "Do not Automatically Accept/Complete quests if no Spoken data" },
+    requirespokendata = { key = "requireSpokenData", label = "Do not Automatically Accept/Complete quests if no Spoken data" },
 }
 
 local function ParseEnableWord(word)
@@ -93,6 +96,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
 
     if event == "PLAYER_LOGIN" then
         ns:InitRewardPanel()
+        ns:InitSpokenPauseLabel()
         ns:InitAutoQuest()
         ns:InitOptions()
     end
@@ -142,5 +146,5 @@ SlashCmdList.BESTQUEST = function(msg)
         return
     end
 
-    ns:Print("/bq options | toggle | debug | accept enable|disable | turnin enable|disable")
+    ns:Print("/bq options | toggle | debug | accept enable|disable | turnin enable|disable | spokendata enable|disable")
 end

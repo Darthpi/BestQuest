@@ -22,6 +22,13 @@ local SETTINGS = {
         tooltip = "Automatically continue and turn in completed quests when there are no reward choices. Hold Shift when talking to skip.",
         default = true,
     },
+    {
+        key = "requireSpokenData",
+        variable = "BESTQUEST_REQUIRE_SPOKEN_DATA",
+        name = "Do not Automatically Accept/Complete quests if no Spoken data",
+        tooltip = "When Spoken is loaded, leave the quest dialog open if Spoken has no voice line for that page, so you can read it yourself.",
+        default = true,
+    },
 }
 
 local function BooleanType()
@@ -99,5 +106,5 @@ function ns:OpenOptions()
         return
     end
 
-    self:Print("settings panel unavailable; use /bestquest accept|turnin enable|disable")
+    self:Print("settings panel unavailable; use /bestquest accept|turnin|spokendata enable|disable")
 end

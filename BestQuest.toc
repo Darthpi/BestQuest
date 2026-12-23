@@ -2,8 +2,9 @@
 ## Title: BestQuest
 ## Notes: Quest reward helper and quest automation for World of Warcraft: Forever
 ## Author: DT2023
-## Version: 0.2.0
+## Version: 0.2.1
 ## SavedVariables: BestQuestDB
+## OptionalDeps: Spoken, Spoken_Quests
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 
 BestQuest.lua
@@ -11,4 +12,5 @@ Core\ClassStats.lua
 Core\VendorPick.lua
 Core\AutoQuest.lua
 UI\RewardPanel.lua
+UI\SpokenPause.lua
 UI\Options.lua
